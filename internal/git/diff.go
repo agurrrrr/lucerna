@@ -3,6 +3,7 @@ package git
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"lucerna/internal/models"
 	"os/exec"
 	"strconv"
@@ -75,14 +76,16 @@ func (s *RepositoryService) GetWorkingTreeDiff(filePath string) (*models.FileDif
 	// Get current file content
 	var newContent string
 	if diffStatus != "deleted" {
-		fs := worktree.Filesystem
-		if file, err := fs.Open(filePath); err == nil {
-			defer file.Close()
-			buf := make([]byte, 1024*1024) // 1MB max
-			if n, err := file.Read(buf); err == nil {
-				newContent = string(buf[:n])
-			}
+		file, err := worktree.Filesystem.Open(filePath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to open %s: %w", filePath, err)
 		}
+		defer file.Close()
+		data, err := io.ReadAll(file)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read %s: %w", filePath, err)
+		}
+		newContent = string(data)
 	}
 
 	// Generate diff
@@ -242,114 +245,92 @@ func parseGitDiff(diffOutput, filePath string) (*models.FileDiff, error) {
 	}, nil
 }
 
-// generateDiff creates a FileDiff from old and new content
+// splitLines splits content into lines. A trailing newline does not create
+// an extra empty line: "a\nb\n" is two lines, not three.
+func splitLines(content string) []string {
+	if content == "" {
+		return nil
+	}
+	lines := strings.Split(content, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+// maxLCSCells caps the LCS dynamic programming table. Beyond it, the changed
+// region is reported as a full delete+add instead of a line-accurate diff.
+const maxLCSCells = 4_000_000
+
+// generateDiff creates a FileDiff from old and new content using a
+// longest-common-subsequence alignment so unchanged lines stay context.
 func generateDiff(oldContent, newContent, path string) *models.FileDiff {
-	oldLines := strings.Split(oldContent, "\n")
-	newLines := strings.Split(newContent, "\n")
+	if strings.IndexByte(oldContent, 0) >= 0 || strings.IndexByte(newContent, 0) >= 0 {
+		return &models.FileDiff{Path: path, IsBinary: true}
+	}
+
+	oldLines := splitLines(oldContent)
+	newLines := splitLines(newContent)
+
+	prefix := 0
+	for prefix < len(oldLines) && prefix < len(newLines) && oldLines[prefix] == newLines[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < len(oldLines)-prefix && suffix < len(newLines)-prefix &&
+		oldLines[len(oldLines)-1-suffix] == newLines[len(newLines)-1-suffix] {
+		suffix++
+	}
+	oldMid := oldLines[prefix : len(oldLines)-suffix]
+	newMid := newLines[prefix : len(newLines)-suffix]
+
+	var lines []models.DiffLine
+	additions, deletions := 0, 0
+	oldLine, newLine := 1, 1
+
+	context := func(text string) {
+		lines = append(lines, models.DiffLine{Type: "context", Content: text, OldLine: oldLine, NewLine: newLine})
+		oldLine++
+		newLine++
+	}
+	del := func(text string) {
+		lines = append(lines, models.DiffLine{Type: "delete", Content: text, OldLine: oldLine})
+		deletions++
+		oldLine++
+	}
+	add := func(text string) {
+		lines = append(lines, models.DiffLine{Type: "add", Content: text, NewLine: newLine})
+		additions++
+		newLine++
+	}
+
+	for i := 0; i < prefix; i++ {
+		context(oldLines[i])
+	}
+	if len(oldMid)*len(newMid) <= maxLCSCells {
+		emitAlignedDiff(oldMid, newMid, context, del, add)
+	} else {
+		for _, text := range newMid {
+			add(text)
+		}
+		for _, text := range oldMid {
+			del(text)
+		}
+	}
+	for i := len(oldLines) - suffix; i < len(oldLines); i++ {
+		context(oldLines[i])
+	}
 
 	hunks := []models.DiffHunk{}
-	currentHunk := models.DiffHunk{
-		Lines: []models.DiffLine{},
-	}
-
-	oldLine := 1
-	newLine := 1
-	additions := 0
-	deletions := 0
-
-	// Collect pending changes to group them (Fork-style: adds first, then deletes)
-	var pendingAdds []models.DiffLine
-	var pendingDeletes []models.DiffLine
-
-	flushPending := func() {
-		// Output adds first, then deletes
-		currentHunk.Lines = append(currentHunk.Lines, pendingAdds...)
-		currentHunk.Lines = append(currentHunk.Lines, pendingDeletes...)
-		pendingAdds = nil
-		pendingDeletes = nil
-	}
-
-	maxLen := len(oldLines)
-	if len(newLines) > maxLen {
-		maxLen = len(newLines)
-	}
-
-	for i := 0; i < maxLen; i++ {
-		var oldText, newText string
-		hasOld := i < len(oldLines)
-		hasNew := i < len(newLines)
-
-		if hasOld {
-			oldText = oldLines[i]
-		}
-		if hasNew {
-			newText = newLines[i]
-		}
-
-		if hasOld && hasNew {
-			if oldText == newText {
-				// Context line - flush any pending changes first
-				flushPending()
-				currentHunk.Lines = append(currentHunk.Lines, models.DiffLine{
-					Type:    "context",
-					Content: oldText,
-					OldLine: oldLine,
-					NewLine: newLine,
-				})
-				oldLine++
-				newLine++
-			} else {
-				// Modified line - collect for grouping
-				pendingAdds = append(pendingAdds, models.DiffLine{
-					Type:    "add",
-					Content: newText,
-					OldLine: 0,
-					NewLine: newLine,
-				})
-				pendingDeletes = append(pendingDeletes, models.DiffLine{
-					Type:    "delete",
-					Content: oldText,
-					OldLine: oldLine,
-					NewLine: 0,
-				})
-				additions++
-				deletions++
-				oldLine++
-				newLine++
-			}
-		} else if hasOld {
-			// Deleted line
-			pendingDeletes = append(pendingDeletes, models.DiffLine{
-				Type:    "delete",
-				Content: oldText,
-				OldLine: oldLine,
-				NewLine: 0,
-			})
-			deletions++
-			oldLine++
-		} else if hasNew {
-			// Added line
-			pendingAdds = append(pendingAdds, models.DiffLine{
-				Type:    "add",
-				Content: newText,
-				OldLine: 0,
-				NewLine: newLine,
-			})
-			additions++
-			newLine++
-		}
-	}
-
-	// Flush remaining pending changes
-	flushPending()
-
-	if len(currentHunk.Lines) > 0 {
-		currentHunk.OldStart = 1
-		currentHunk.NewStart = 1
-		currentHunk.OldLines = len(oldLines)
-		currentHunk.NewLines = len(newLines)
-		currentHunk.Header = fmt.Sprintf("@@ -%d,%d +%d,%d @@", 1, len(oldLines), 1, len(newLines))
-		hunks = append(hunks, currentHunk)
+	if len(lines) > 0 {
+		hunks = append(hunks, models.DiffHunk{
+			Header:   fmt.Sprintf("@@ -1,%d +1,%d @@", len(oldLines), len(newLines)),
+			OldStart: 1,
+			NewStart: 1,
+			OldLines: len(oldLines),
+			NewLines: len(newLines),
+			Lines:    lines,
+		})
 	}
 
 	return &models.FileDiff{
@@ -357,6 +338,56 @@ func generateDiff(oldContent, newContent, path string) *models.FileDiff {
 		Additions: additions,
 		Deletions: deletions,
 		Hunks:     hunks,
-		IsBinary:  false,
+	}
+}
+
+// emitAlignedDiff walks the LCS table of oldMid/newMid and emits context and
+// changed lines through the given emitters. Adds precede deletes so DiffViewer
+// groups them as one change block.
+func emitAlignedDiff(oldMid, newMid []string, context, del, add func(string)) {
+	dp := make([][]int32, len(oldMid)+1)
+	for i := range dp {
+		dp[i] = make([]int32, len(newMid)+1)
+	}
+	for i := 1; i <= len(oldMid); i++ {
+		for j := 1; j <= len(newMid); j++ {
+			if oldMid[i-1] == newMid[j-1] {
+				dp[i][j] = dp[i-1][j-1] + 1
+			} else {
+				dp[i][j] = max(dp[i-1][j], dp[i][j-1])
+			}
+		}
+	}
+
+	type edit struct {
+		kind byte // 'c' context, 'd' delete, 'a' add
+		text string
+	}
+	edits := make([]edit, 0, len(oldMid)+len(newMid))
+	i, j := len(oldMid), len(newMid)
+	for i > 0 || j > 0 {
+		switch {
+		case i > 0 && j > 0 && oldMid[i-1] == newMid[j-1]:
+			edits = append(edits, edit{'c', oldMid[i-1]})
+			i--
+			j--
+		case j > 0 && (i == 0 || dp[i][j-1] >= dp[i-1][j]):
+			edits = append(edits, edit{'a', newMid[j-1]})
+			j--
+		default:
+			edits = append(edits, edit{'d', oldMid[i-1]})
+			i--
+		}
+	}
+
+	for k := len(edits) - 1; k >= 0; k-- {
+		switch edits[k].kind {
+		case 'c':
+			context(edits[k].text)
+		case 'd':
+			del(edits[k].text)
+		case 'a':
+			add(edits[k].text)
+		}
 	}
 }
