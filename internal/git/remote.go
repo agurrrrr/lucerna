@@ -3,6 +3,7 @@ package git
 import (
 	"fmt"
 	"net/url"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -67,20 +68,41 @@ func needsAuthForHTTPS(remoteURL, output, errMsg string) bool {
 	return isAuthenticationError(output) || isAuthenticationError(errMsg)
 }
 
-// buildAuthURL builds a URL with embedded credentials
-func buildAuthURL(remoteURL, username, password string) (string, error) {
-	// Skip if not HTTPS URL
-	if !strings.HasPrefix(remoteURL, "https://") {
-		return remoteURL, nil
+// authGitArgs builds the argv of a git operation against remoteName. When
+// credentials are supplied for an HTTPS remote they are written to a private
+// 0600 temp file and handed to git through a credential-store helper, so the
+// password never appears in argv or in git's error output. The returned
+// cleanup func removes the temp file and must be called by the caller.
+func authGitArgs(remoteURL, username, password string, args ...string) ([]string, func(), error) {
+	if username == "" || password == "" || !strings.HasPrefix(remoteURL, "https://") {
+		return args, nil, nil
 	}
 
 	u, err := url.Parse(remoteURL)
 	if err != nil {
-		return remoteURL, err
+		return nil, nil, err
 	}
 
+	f, err := os.CreateTemp("", "lucerna-credential-*")
+	if err != nil {
+		return nil, nil, err
+	}
 	u.User = url.UserPassword(username, password)
-	return u.String(), nil
+	if _, err := f.WriteString(u.String() + "\n"); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return nil, nil, err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(f.Name())
+		return nil, nil, err
+	}
+
+	// An empty credential.helper value clears helpers picked up from config
+	// files; ours is the only helper queried, so the given credentials win.
+	helperArgs := []string{"-c", "credential.helper=", "-c", "credential.helper=store --file=" + f.Name()}
+	cleanup := func() { os.Remove(f.Name()) }
+	return append(helperArgs, args...), cleanup, nil
 }
 
 // GetRemotes returns a list of all remotes
@@ -139,18 +161,14 @@ func (s *RepositoryService) FetchWithAuth(remoteName, username, password string)
 	// Get remote URL for auth error reporting
 	remoteURL, _ := s.GetRemoteURL(remoteName)
 
-	var cmd *exec.Cmd
-	if username != "" && password != "" && strings.HasPrefix(remoteURL, "https://") {
-		// Use credential helper approach
-		authURL, err := buildAuthURL(remoteURL, username, password)
-		if err != nil {
-			return err
-		}
-		cmd = exec.Command("git", "fetch", authURL)
-	} else {
-		cmd = exec.Command("git", "fetch", remoteName)
+	args, cleanup, err := authGitArgs(remoteURL, username, password, "fetch", remoteName)
+	if err != nil {
+		return err
 	}
-
+	if cleanup != nil {
+		defer cleanup()
+	}
+	cmd := exec.Command("git", args...)
 	cmd.Dir = s.path
 	cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0")
 
@@ -193,25 +211,18 @@ func (s *RepositoryService) PullWithAuth(remoteName, branchName, username, passw
 	// Get remote URL for auth error reporting
 	remoteURL, _ := s.GetRemoteURL(remoteName)
 
-	var cmd *exec.Cmd
-	if username != "" && password != "" && strings.HasPrefix(remoteURL, "https://") {
-		authURL, err := buildAuthURL(remoteURL, username, password)
-		if err != nil {
-			return err
-		}
-		args := []string{"pull", authURL}
-		if branchName != "" {
-			args = append(args, branchName)
-		}
-		cmd = exec.Command("git", args...)
-	} else {
-		args := []string{"pull", remoteName}
-		if branchName != "" {
-			args = append(args, branchName)
-		}
-		cmd = exec.Command("git", args...)
+	args := []string{"pull", remoteName}
+	if branchName != "" {
+		args = append(args, branchName)
 	}
-
+	gitArgs, cleanup, err := authGitArgs(remoteURL, username, password, args...)
+	if err != nil {
+		return err
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+	cmd := exec.Command("git", gitArgs...)
 	cmd.Dir = s.path
 	cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0")
 
@@ -267,27 +278,19 @@ func (s *RepositoryService) PushWithAuth(remoteName, branchName string, force bo
 	// Get remote URL for auth error reporting
 	remoteURL, _ := s.GetRemoteURL(remoteName)
 
-	var cmd *exec.Cmd
-	if username != "" && password != "" && strings.HasPrefix(remoteURL, "https://") {
-		authURL, err := buildAuthURL(remoteURL, username, password)
-		if err != nil {
-			return err
-		}
-		args := []string{"push"}
-		if force {
-			args = append(args, "--force")
-		}
-		args = append(args, authURL, branchName)
-		cmd = exec.Command("git", args...)
-	} else {
-		args := []string{"push"}
-		if force {
-			args = append(args, "--force")
-		}
-		args = append(args, remoteName, branchName)
-		cmd = exec.Command("git", args...)
+	args := []string{"push"}
+	if force {
+		args = append(args, "--force")
 	}
-
+	args = append(args, remoteName, branchName)
+	gitArgs, cleanup, err := authGitArgs(remoteURL, username, password, args...)
+	if err != nil {
+		return err
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+	cmd := exec.Command("git", gitArgs...)
 	cmd.Dir = s.path
 	cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0")
 
@@ -310,31 +313,10 @@ func (s *RepositoryService) PushWithAuth(remoteName, branchName string, force bo
 		return fmt.Errorf("failed to push to '%s/%s': %s", remoteName, branchName, outputStr)
 	}
 
-	// Update remote tracking ref after successful push
-	s.updateRemoteTrackingRef(remoteName, branchName)
-
 	// Refresh the go-git repository to pick up any changes
 	s.RefreshRepository()
 
 	return nil
-}
-
-// updateRemoteTrackingRef updates the remote tracking ref after a successful push
-func (s *RepositoryService) updateRemoteTrackingRef(remoteName, branchName string) {
-	// Get the current HEAD hash
-	headCmd := exec.Command("git", "rev-parse", "HEAD")
-	headCmd.Dir = s.path
-	headOutput, err := headCmd.Output()
-	if err != nil {
-		return
-	}
-	headHash := strings.TrimSpace(string(headOutput))
-
-	// Update the remote tracking ref to point to the pushed commit
-	refName := fmt.Sprintf("refs/remotes/%s/%s", remoteName, branchName)
-	cmd := exec.Command("git", "update-ref", refName, headHash)
-	cmd.Dir = s.path
-	cmd.Run() // Ignore errors
 }
 
 // AddRemote adds a new remote
