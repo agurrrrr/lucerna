@@ -8,6 +8,7 @@
     GetRemotes,
     GetRemoteURL,
     GetCredentials,
+    SaveCredentials,
     PushWithAuth,
     PullWithAuth,
     FetchWithAuth
@@ -161,7 +162,7 @@
   }
 
   async function handleAuthSubmit(event) {
-    const { username, password } = event.detail
+    const { username, password, saveCredentials } = event.detail
     showAuthDialog = false
 
     try {
@@ -171,6 +172,9 @@
       const success = await executeWithAuth(username, password)
 
       if (success) {
+        if (saveCredentials) {
+          await SaveCredentials(authRemoteURL, username, password)
+        }
         dispatch('success', { mode, remote: selectedRemote, branch: branchName })
       } else {
         error = 'Authentication failed. Please check your credentials.'

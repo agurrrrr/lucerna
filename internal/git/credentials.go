@@ -15,7 +15,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
 )
+
+// encryptedPrefix marks passwords stored in AES-GCM form. Values without it
+// are legacy base64 plaintext, which is migrated to the encrypted form on read.
+const encryptedPrefix = "enc:"
 
 // CredentialsStore manages credentials storage
 type CredentialsStore struct {
@@ -69,12 +74,17 @@ func (cs *CredentialsStore) encryptPassword(password string) (string, error) {
 	}
 
 	ciphertext := gcm.Seal(nonce, nonce, []byte(password), nil)
-	return base64.StdEncoding.EncodeToString(ciphertext), nil
+	return encryptedPrefix + base64.StdEncoding.EncodeToString(ciphertext), nil
 }
 
-// decryptPassword decrypts a password using AES-GCM
+// decryptPassword decrypts an AES-GCM encrypted password. Only values with the
+// encryptedPrefix are decrypted; anything else is rejected so that corrupted
+// or tampered ciphertext can never be mistaken for a password.
 func (cs *CredentialsStore) decryptPassword(encrypted string) (string, error) {
-	data, err := base64.StdEncoding.DecodeString(encrypted)
+	if !strings.HasPrefix(encrypted, encryptedPrefix) {
+		return "", fmt.Errorf("credential is not in encrypted form")
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(encrypted, encryptedPrefix))
 	if err != nil {
 		return "", fmt.Errorf("failed to decode: %w", err)
 	}
@@ -97,15 +107,26 @@ func (cs *CredentialsStore) decryptPassword(encrypted string) (string, error) {
 	nonce, ciphertext := data[:nonceSize], data[nonceSize:]
 	plaintext, err := gcm.Open(nil, nonce, ciphertext, nil)
 	if err != nil {
-		// Fallback: try legacy base64 decoding for migration
-		decoded, decErr := base64.StdEncoding.DecodeString(encrypted)
-		if decErr == nil && len(decoded) > 0 {
-			return string(decoded), nil
-		}
 		return "", fmt.Errorf("failed to decrypt: %w", err)
 	}
 
 	return string(plaintext), nil
+}
+
+// decodeLegacyPassword decodes a legacy base64 plaintext password. The decoded
+// bytes must be printable text: random bytes from corrupted or tampered data
+// are rejected instead of being handed back as a password.
+func decodeLegacyPassword(stored string) (string, bool) {
+	decoded, err := base64.StdEncoding.DecodeString(stored)
+	if err != nil || len(decoded) == 0 {
+		return "", false
+	}
+	for _, r := range string(decoded) {
+		if !unicode.IsPrint(r) {
+			return "", false
+		}
+	}
+	return string(decoded), true
 }
 
 // normalizeURL extracts the host from a URL for matching
@@ -166,10 +187,26 @@ func (cs *CredentialsStore) Get(remoteURL string) (*models.Credentials, bool) {
 		return nil, false
 	}
 
-	// Decrypt password before returning
 	decrypted, err := cs.decryptPassword(cred.Password)
 	if err != nil {
-		return nil, false
+		legacy, isLegacy := decodeLegacyPassword(cred.Password)
+		if !isLegacy {
+			return nil, false
+		}
+		encrypted, encErr := cs.encryptPassword(legacy)
+		if encErr != nil {
+			return nil, false
+		}
+		credentials[normalizedURL] = models.Credentials{
+			RemoteURL: normalizedURL,
+			Username:  cred.Username,
+			Password:  encrypted,
+		}
+		if saveErr := cs.saveAll(credentials); saveErr != nil {
+			return nil, false
+		}
+		cred.Password = legacy
+		return &cred, true
 	}
 	cred.Password = decrypted
 	return &cred, true
