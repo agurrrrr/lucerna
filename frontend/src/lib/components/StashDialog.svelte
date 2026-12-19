@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher, onMount } from 'svelte'
-  import { GetStashes, CreateStash, ApplyStash, DropStash } from '../../../wailsjs/go/main/App'
+  import { GetStashes, CreateStash, ApplyStash, DropStash, ClearStashes } from '../../../wailsjs/go/main/App'
 
   const dispatch = createEventDispatcher()
 
@@ -77,6 +77,26 @@
     } catch (err) {
       error = err.message || 'Failed to drop stash'
       console.error('Drop stash failed:', err)
+    } finally {
+      isProcessing = false
+    }
+  }
+
+  async function handleClearStashes() {
+    if (!confirm('Are you sure you want to delete all stashes? This cannot be undone.')) {
+      return
+    }
+
+    try {
+      isProcessing = true
+      error = null
+
+      await ClearStashes()
+
+      await loadStashes()
+    } catch (err) {
+      error = err.message || 'Failed to clear stashes'
+      console.error('Clear stashes failed:', err)
     } finally {
       isProcessing = false
     }
@@ -197,6 +217,19 @@
     <button class="btn-cancel" on:click={close} disabled={isProcessing}>
       {mode === 'create' ? 'Cancel' : 'Close'}
     </button>
+    {#if mode === 'list' && stashes.length > 0}
+      <button
+        class="btn-danger"
+        on:click={handleClearStashes}
+        disabled={isProcessing}
+      >
+        {#if isProcessing}
+          Clearing...
+        {:else}
+          Clear All
+        {/if}
+      </button>
+    {/if}
     {#if mode === 'create'}
       <button
         class="btn-submit"
@@ -471,6 +504,16 @@
 
   .btn-submit:hover:not(:disabled) {
     background: var(--accent-hover);
+  }
+
+  .btn-danger {
+    background: rgba(248, 81, 73, 0.15);
+    color: var(--danger);
+    border: 1px solid rgba(248, 81, 73, 0.4);
+  }
+
+  .btn-danger:hover:not(:disabled) {
+    background: rgba(248, 81, 73, 0.25);
   }
 
   button:disabled {
