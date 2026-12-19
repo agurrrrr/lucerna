@@ -21,7 +21,7 @@ func (s *RepositoryService) GetTags() ([]models.Tag, error) {
 		return nil, fmt.Errorf("failed to get tags: %w", err)
 	}
 
-	var tags []models.Tag
+	tags := make([]models.Tag, 0)
 
 	err = tagrefs.ForEach(func(ref *plumbing.Reference) error {
 		tag := models.Tag{
