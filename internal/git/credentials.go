@@ -16,11 +16,17 @@ import (
 	"runtime"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // encryptedPrefix marks passwords stored in AES-GCM form. Values without it
 // are legacy base64 plaintext, which is migrated to the encrypted form on read.
 const encryptedPrefix = "enc:"
+
+const (
+	keyFileName = "key.bin"
+	keySize     = 32
+)
 
 // CredentialsStore manages credentials storage
 type CredentialsStore struct {
@@ -40,25 +46,112 @@ func NewCredentialsStore() (*CredentialsStore, error) {
 		return nil, err
 	}
 
-	key := deriveKey(home)
+	// The key is random bytes in a 0600 file next to the credentials, not
+	// derivable from public values (home path, OS, arch), so a leaked
+	// credentials.json alone cannot be decrypted.
+	key, err := loadOrCreateKey(filepath.Join(configDir, keyFileName))
+	if err != nil {
+		return nil, err
+	}
 
-	return &CredentialsStore{
+	cs := &CredentialsStore{
 		configPath: filepath.Join(configDir, "credentials.json"),
 		key:        key,
-	}, nil
+	}
+
+	if err := cs.migrateLegacyKeys(legacyDerivedKey(home)); err != nil {
+		return nil, err
+	}
+
+	return cs, nil
 }
 
-// deriveKey creates a machine-specific encryption key
-func deriveKey(home string) []byte {
-	// Combine multiple machine-specific values to create a stable key
+// loadOrCreateKey reads the key file, creating it with random bytes when absent.
+// Written via temp file + rename so a crash can never leave a partial key.
+func loadOrCreateKey(path string) ([]byte, error) {
+	key, err := os.ReadFile(path)
+	if err == nil {
+		if len(key) != keySize {
+			return nil, fmt.Errorf("key file %s: unexpected length %d", path, len(key))
+		}
+		return key, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, err
+	}
+
+	key = make([]byte, keySize)
+	if _, err := io.ReadFull(rand.Reader, key); err != nil {
+		return nil, err
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), keyFileName+".tmp-*")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tmp.Write(key); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmp.Name())
+		return nil, err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		os.Remove(tmp.Name())
+		return nil, err
+	}
+	return key, nil
+}
+
+// legacyDerivedKey is the key older versions derived from public values
+// (sha256 of home|GOOS|GOARCH). It exists only to decrypt credentials saved
+// before the upgrade; nothing new is encrypted with it.
+func legacyDerivedKey(home string) []byte {
 	seed := home + "|" + runtime.GOOS + "|" + runtime.GOARCH
 	hash := sha256.Sum256([]byte(seed))
 	return hash[:]
 }
 
-// encryptPassword encrypts a password using AES-GCM
-func (cs *CredentialsStore) encryptPassword(password string) (string, error) {
-	block, err := aes.NewCipher(cs.key)
+// migrateLegacyKeys re-encrypts entries still sealed with the old derived key
+// using the current key. Entries that neither key can decrypt are left alone.
+func (cs *CredentialsStore) migrateLegacyKeys(legacyKey []byte) error {
+	credentials, err := cs.loadAll()
+	if err != nil {
+		return err
+	}
+
+	migrated := false
+	for remote, cred := range credentials {
+		if !strings.HasPrefix(cred.Password, encryptedPrefix) {
+			continue
+		}
+		if _, err := decryptWith(cs.key, cred.Password); err == nil {
+			continue
+		}
+		plain, err := decryptWith(legacyKey, cred.Password)
+		if err != nil {
+			continue
+		}
+		encrypted, err := encryptWith(cs.key, plain)
+		if err != nil {
+			return err
+		}
+		cred.Password = encrypted
+		credentials[remote] = cred
+		migrated = true
+	}
+
+	if migrated {
+		return cs.saveAll(credentials)
+	}
+	return nil
+}
+
+// encryptWith encrypts a password using AES-GCM with the given key
+func encryptWith(key []byte, password string) (string, error) {
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return "", fmt.Errorf("failed to create cipher: %w", err)
 	}
@@ -77,10 +170,10 @@ func (cs *CredentialsStore) encryptPassword(password string) (string, error) {
 	return encryptedPrefix + base64.StdEncoding.EncodeToString(ciphertext), nil
 }
 
-// decryptPassword decrypts an AES-GCM encrypted password. Only values with the
-// encryptedPrefix are decrypted; anything else is rejected so that corrupted
-// or tampered ciphertext can never be mistaken for a password.
-func (cs *CredentialsStore) decryptPassword(encrypted string) (string, error) {
+// decryptWith decrypts an AES-GCM encrypted password with the given key. Only
+// values with the encryptedPrefix are decrypted; anything else is rejected so
+// that corrupted or tampered ciphertext can never be mistaken for a password.
+func decryptWith(key []byte, encrypted string) (string, error) {
 	if !strings.HasPrefix(encrypted, encryptedPrefix) {
 		return "", fmt.Errorf("credential is not in encrypted form")
 	}
@@ -89,7 +182,7 @@ func (cs *CredentialsStore) decryptPassword(encrypted string) (string, error) {
 		return "", fmt.Errorf("failed to decode: %w", err)
 	}
 
-	block, err := aes.NewCipher(cs.key)
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return "", fmt.Errorf("failed to create cipher: %w", err)
 	}
@@ -114,11 +207,13 @@ func (cs *CredentialsStore) decryptPassword(encrypted string) (string, error) {
 }
 
 // decodeLegacyPassword decodes a legacy base64 plaintext password. The decoded
-// bytes must be printable text: random bytes from corrupted or tampered data
-// are rejected instead of being handed back as a password.
+// bytes must be valid UTF-8 printable text: random bytes from corrupted or
+// tampered data are rejected instead of being handed back as a password.
+// (Invalid UTF-8 decodes to U+FFFD, which counts as printable, so validity is
+// checked explicitly.)
 func decodeLegacyPassword(stored string) (string, bool) {
 	decoded, err := base64.StdEncoding.DecodeString(stored)
-	if err != nil || len(decoded) == 0 {
+	if err != nil || len(decoded) == 0 || !utf8.Valid(decoded) {
 		return "", false
 	}
 	for _, r := range string(decoded) {
@@ -159,7 +254,7 @@ func (cs *CredentialsStore) Save(remoteURL, username, password string) error {
 		credentials = make(map[string]models.Credentials)
 	}
 
-	encryptedPassword, err := cs.encryptPassword(password)
+	encryptedPassword, err := encryptWith(cs.key, password)
 	if err != nil {
 		return fmt.Errorf("failed to encrypt password: %w", err)
 	}
@@ -187,13 +282,13 @@ func (cs *CredentialsStore) Get(remoteURL string) (*models.Credentials, bool) {
 		return nil, false
 	}
 
-	decrypted, err := cs.decryptPassword(cred.Password)
+	decrypted, err := decryptWith(cs.key, cred.Password)
 	if err != nil {
 		legacy, isLegacy := decodeLegacyPassword(cred.Password)
 		if !isLegacy {
 			return nil, false
 		}
-		encrypted, encErr := cs.encryptPassword(legacy)
+		encrypted, encErr := encryptWith(cs.key, legacy)
 		if encErr != nil {
 			return nil, false
 		}
