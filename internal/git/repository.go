@@ -1,7 +1,6 @@
 package git
 
 import (
-	"bufio"
 	"fmt"
 	"lucerna/internal/models"
 	"os"
@@ -104,8 +103,9 @@ func (s *RepositoryService) GetStatus() (*models.RepositoryStatus, error) {
 	}
 	branch := strings.TrimSpace(string(branchOutput))
 
-	// Get status using porcelain format for easy parsing
-	statusCmd := exec.Command("git", "status", "--porcelain")
+	// -z makes git emit NUL-terminated entries with raw paths,
+	// avoiding C quoting and escaping of non-ASCII file names
+	statusCmd := exec.Command("git", "status", "--porcelain", "-z")
 	statusCmd.Dir = s.path
 	statusOutput, err := statusCmd.Output()
 	if err != nil {
@@ -114,23 +114,20 @@ func (s *RepositoryService) GetStatus() (*models.RepositoryStatus, error) {
 
 	var staged, modified, untracked []string
 
-	scanner := bufio.NewScanner(strings.NewReader(string(statusOutput)))
-	for scanner.Scan() {
-		line := scanner.Text()
-		if len(line) < 3 {
+	fields := strings.Split(string(statusOutput), "\x00")
+	for i := 0; i < len(fields); i++ {
+		entry := fields[i]
+		if len(entry) < 3 {
 			continue
 		}
 
-		indexStatus := line[0]
-		workTreeStatus := line[1]
-		filePath := strings.TrimSpace(line[3:])
+		indexStatus := entry[0]
+		workTreeStatus := entry[1]
+		filePath := entry[3:]
 
-		// Handle renamed files (format: "R  old -> new")
-		if strings.Contains(filePath, " -> ") {
-			parts := strings.Split(filePath, " -> ")
-			if len(parts) == 2 {
-				filePath = parts[1]
-			}
+		// Rename/copy entries carry the old path as the next NUL field
+		if indexStatus == 'R' || indexStatus == 'C' {
+			i++
 		}
 
 		// Staged files (index has changes)
