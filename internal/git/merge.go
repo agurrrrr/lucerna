@@ -20,6 +20,19 @@ func (s *RepositoryService) MergeBranchWithResult(branchName string) (*models.Me
 		return nil, fmt.Errorf("branch name cannot be empty")
 	}
 
+	// Untracked files are excluded: git merge reports an untracked collision itself.
+	// Staged changes would otherwise be folded into the merge commit by the
+	// auto-commit below.
+	statusCmd := exec.Command("git", "status", "--porcelain", "--untracked-files=no")
+	statusCmd.Dir = s.path
+	statusOutput, err := statusCmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("failed to check working tree state: %w", err)
+	}
+	if strings.TrimSpace(string(statusOutput)) != "" {
+		return nil, fmt.Errorf("cannot merge: uncommitted changes present; commit or stash them first")
+	}
+
 	// Execute git merge --no-commit to allow inspection before commit
 	cmd := exec.Command("git", "merge", "--no-commit", "--no-ff", branchName)
 	cmd.Dir = s.path
