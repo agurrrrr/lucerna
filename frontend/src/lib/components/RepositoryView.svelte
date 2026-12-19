@@ -359,6 +359,7 @@
         </button>
         <span class="divider"></span>
         <button class="btn-action" on:click={openStashListDialog}>Stash</button>
+        <button class="btn-action" on:click={openCreateStashDialog}>New Stash</button>
         <button class="btn-action" on:click={openTagListDialog}>Tags</button>
       </div>
     </div>
