@@ -134,9 +134,14 @@ func parseGitDiff(diffOutput, filePath string) (*models.FileDiff, error) {
 
 		// Skip diff headers
 		if strings.HasPrefix(line, "diff --git") ||
-			strings.HasPrefix(line, "index ") ||
-			strings.HasPrefix(line, "---") ||
-			strings.HasPrefix(line, "+++") {
+			strings.HasPrefix(line, "index ") {
+			continue
+		}
+
+		// --- / +++ file headers only appear before the first @@; inside a
+		// hunk a line like "---foo" is a deleted content line, not a header.
+		if currentHunk == nil &&
+			(strings.HasPrefix(line, "---") || strings.HasPrefix(line, "+++")) {
 			continue
 		}
 
