@@ -31,7 +31,7 @@ func (s *RepositoryService) GetFileHistory(filePath string, limit int) ([]models
 		return nil, fmt.Errorf("failed to get file history: %w", err)
 	}
 
-	var history []models.FileHistoryEntry
+	history := make([]models.FileHistoryEntry, 0)
 	count := 0
 
 	err = commits.ForEach(func(c *object.Commit) error {
@@ -104,7 +104,7 @@ func (s *RepositoryService) GetFileBlame(filePath string) ([]models.BlameLine, e
 		return nil, fmt.Errorf("failed to get blame: %w", err)
 	}
 
-	var blameLines []models.BlameLine
+	blameLines := make([]models.BlameLine, 0, len(blame.Lines))
 
 	for i, line := range blame.Lines {
 		// Get commit info for this line
