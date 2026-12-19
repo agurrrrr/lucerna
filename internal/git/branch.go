@@ -9,6 +9,18 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 )
 
+// branchExists reports whether a local branch reference already exists
+func (s *RepositoryService) branchExists(branchName string) (bool, error) {
+	_, err := s.repo.Reference(plumbing.NewBranchReferenceName(branchName), true)
+	if err != nil {
+		if err == plumbing.ErrReferenceNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
 // CreateBranch creates a new branch
 func (s *RepositoryService) CreateBranch(branchName string) error {
 	if s.repo == nil {
@@ -17,6 +29,14 @@ func (s *RepositoryService) CreateBranch(branchName string) error {
 
 	if branchName == "" {
 		return fmt.Errorf("branch name cannot be empty")
+	}
+
+	exists, err := s.branchExists(branchName)
+	if err != nil {
+		return fmt.Errorf("failed to check branch: %w", err)
+	}
+	if exists {
+		return fmt.Errorf("branch already exists: %s", branchName)
 	}
 
 	// Get HEAD reference
@@ -174,12 +194,19 @@ func (s *RepositoryService) CreateBranchFromCommit(branchName, commitHash string
 		return fmt.Errorf("branch name cannot be empty")
 	}
 
+	exists, err := s.branchExists(branchName)
+	if err != nil {
+		return fmt.Errorf("failed to check branch: %w", err)
+	}
+	if exists {
+		return fmt.Errorf("branch already exists: %s", branchName)
+	}
+
 	// Parse commit hash
 	hash := plumbing.NewHash(commitHash)
 
 	// Verify commit exists
-	_, err := s.repo.CommitObject(hash)
-	if err != nil {
+	if _, err = s.repo.CommitObject(hash); err != nil {
 		return fmt.Errorf("commit not found: %w", err)
 	}
 
@@ -238,6 +265,16 @@ func (s *RepositoryService) RenameBranch(oldName, newName string) error {
 
 	if oldName == "" || newName == "" {
 		return fmt.Errorf("branch names cannot be empty")
+	}
+
+	if oldName != newName {
+		exists, err := s.branchExists(newName)
+		if err != nil {
+			return fmt.Errorf("failed to check branch: %w", err)
+		}
+		if exists {
+			return fmt.Errorf("branch already exists: %s", newName)
+		}
 	}
 
 	// Get old branch reference

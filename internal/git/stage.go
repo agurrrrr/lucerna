@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 // StageFile adds a file to the staging area
@@ -83,7 +85,10 @@ func (s *RepositoryService) UnstageAll() error {
 	return nil
 }
 
-// CreateCommit creates a new commit with the staged changes
+// CreateCommit creates a new commit with the staged changes. When both
+// authorName and authorEmail are non-empty they are recorded as the commit
+// author; otherwise the git configuration (global or repository-local
+// user.name/user.email) is used.
 func (s *RepositoryService) CreateCommit(message, authorName, authorEmail string) (string, error) {
 	if s.repo == nil {
 		return "", fmt.Errorf("no repository opened")
@@ -116,10 +121,16 @@ func (s *RepositoryService) CreateCommit(message, authorName, authorEmail string
 		return "", fmt.Errorf("no staged changes to commit")
 	}
 
-	// Create commit
-	hash, err := worktree.Commit(message, &gogit.CommitOptions{
-		Author: nil, // Will use git config
-	})
+	opts := &gogit.CommitOptions{}
+	if authorName != "" && authorEmail != "" {
+		opts.Author = &object.Signature{
+			Name:  authorName,
+			Email: authorEmail,
+			When:  time.Now(),
+		}
+	}
+
+	hash, err := worktree.Commit(message, opts)
 	if err != nil {
 		return "", fmt.Errorf("failed to create commit: %w", err)
 	}
