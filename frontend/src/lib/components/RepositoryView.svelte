@@ -123,6 +123,14 @@
     await performMerge(branchName, targetBranch, sourceLabel)
   }
 
+  function openConflictEditor(sourceBranch, targetBranch, conflictFiles) {
+    mergeActions.setMergeInProgress(true)
+    mergeActions.setMergeSourceBranch(sourceBranch)
+    mergeActions.setMergeTargetBranch(targetBranch || $currentBranch?.name || 'HEAD')
+    mergeActions.setConflictFiles(conflictFiles.map(f => ({ ...f, resolved: false })))
+    showMergeConflictEditor = true
+  }
+
   // Perform merge operation
   async function performMerge(sourceBranch, targetBranch, sourceLabel) {
     const displayLabel = sourceLabel || `'${sourceBranch}'`
@@ -136,17 +144,17 @@
         await loadAheadBehind()
         commitActions.triggerRefresh()
       } else if (result.hasConflicts) {
-        // Conflicts detected - open merge conflict editor
-        mergeActions.setMergeInProgress(true)
-        mergeActions.setMergeSourceBranch(sourceBranch)
-        mergeActions.setMergeTargetBranch(targetBranch || $currentBranch?.name || 'HEAD')
-        mergeActions.setConflictFiles(result.conflictFiles.map(f => ({ ...f, resolved: false })))
-        showMergeConflictEditor = true
+        openConflictEditor(sourceBranch, targetBranch, result.conflictFiles)
       }
     } catch (err) {
       alert(`머지 실패: ${err.message || err}`)
       console.error('Merge failed:', err)
     }
+  }
+
+  function handleMergeConflicts(event) {
+    closeMergeDialog()
+    openConflictEditor(event.detail.sourceBranch, null, event.detail.conflictFiles)
   }
 
   // Handle merge conflict editor events
@@ -456,6 +464,7 @@
         <MergeDialog
           sourceBranch={mergeBranchName}
           on:success={handleBranchMerged}
+          on:conflicts={handleMergeConflicts}
           on:cancel={closeMergeDialog}
         />
       </div>
