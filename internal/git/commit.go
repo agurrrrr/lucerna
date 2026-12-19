@@ -231,73 +231,91 @@ func (s *RepositoryService) GetCommitDetail(hash string) (*models.CommitDetail, 
 	}, nil
 }
 
-// getCommitStatsNative gets file change statistics for a commit using native git command
+// getCommitStatsNative gets file change statistics for a commit using native git command.
+// --root includes the initial commit; -z keeps paths with spaces and renames intact.
 func (s *RepositoryService) getCommitStatsNative(hash string) []models.FileStat {
 	stats := []models.FileStat{}
 
-	// Use git diff-tree to get file changes with stats
-	cmd := exec.Command("git", "diff-tree", "--no-commit-id", "--numstat", "-r", hash)
+	cmd := exec.Command("git", "diff-tree", "--root", "--no-commit-id", "-M", "--numstat", "-z", "-r", hash)
 	cmd.Dir = s.path
 	output, err := cmd.Output()
 	if err != nil {
 		return stats
 	}
 
-	// Get status (added/modified/deleted) separately
-	statusCmd := exec.Command("git", "diff-tree", "--no-commit-id", "--name-status", "-r", hash)
+	statusCmd := exec.Command("git", "diff-tree", "--root", "--no-commit-id", "-M", "--name-status", "-z", "-r", hash)
 	statusCmd.Dir = s.path
 	statusOutput, err := statusCmd.Output()
 	if err != nil {
 		return stats
 	}
 
-	// Build status map
-	statusMap := make(map[string]string)
-	statusScanner := bufio.NewScanner(strings.NewReader(string(statusOutput)))
-	for statusScanner.Scan() {
-		line := statusScanner.Text()
-		parts := strings.Fields(line)
-		if len(parts) >= 2 {
-			statusCode := parts[0]
-			filePath := parts[len(parts)-1]
-			switch statusCode[0] {
-			case 'A':
-				statusMap[filePath] = "added"
-			case 'D':
-				statusMap[filePath] = "deleted"
-			case 'M':
-				statusMap[filePath] = "modified"
-			case 'R':
-				statusMap[filePath] = "renamed"
-			default:
-				statusMap[filePath] = "modified"
-			}
+	statusMap := parseNameStatusZ(string(statusOutput))
+
+	segments := strings.Split(string(output), "\x00")
+	for i := 0; i < len(segments); i++ {
+		parts := strings.SplitN(segments[i], "\t", 3)
+		if len(parts) != 3 {
+			continue
 		}
-	}
-
-	// Parse numstat output
-	scanner := bufio.NewScanner(strings.NewReader(string(output)))
-	for scanner.Scan() {
-		line := scanner.Text()
-		parts := strings.Fields(line)
-		if len(parts) >= 3 {
-			additions, _ := strconv.Atoi(parts[0])
-			deletions, _ := strconv.Atoi(parts[1])
-			filePath := parts[2]
-
-			status := statusMap[filePath]
-			if status == "" {
-				status = "modified"
+		additions, _ := strconv.Atoi(parts[0])
+		deletions, _ := strconv.Atoi(parts[1])
+		if parts[2] == "" {
+			// rename record: "add\tdel\0old\0new\0"
+			if i+2 >= len(segments) {
+				break
 			}
-
 			stats = append(stats, models.FileStat{
-				Path:      filePath,
+				Path:      segments[i+2],
 				Additions: additions,
 				Deletions: deletions,
-				Status:    status,
+				Status:    "renamed",
 			})
+			i += 2
+			continue
 		}
+		status := statusMap[parts[2]]
+		if status == "" {
+			status = "modified"
+		}
+		stats = append(stats, models.FileStat{
+			Path:      parts[2],
+			Additions: additions,
+			Deletions: deletions,
+			Status:    status,
+		})
 	}
 
 	return stats
+}
+
+// parseNameStatusZ parses NUL-separated `git diff-tree --name-status -z` output.
+// Each record is "STATUS\0path\0", with two paths for rename.
+func parseNameStatusZ(output string) map[string]string {
+	statusMap := make(map[string]string)
+	segments := strings.Split(output, "\x00")
+	for i := 0; i < len(segments); i++ {
+		if segments[i] == "" {
+			continue
+		}
+		if segments[i][0] == 'R' {
+			if i+2 < len(segments) {
+				statusMap[segments[i+1]] = "renamed"
+				statusMap[segments[i+2]] = "renamed"
+				i += 2
+			}
+			continue
+		}
+		status := "modified"
+		switch segments[i][0] {
+		case 'A':
+			status = "added"
+		case 'D':
+			status = "deleted"
+		}
+		if i+1 < len(segments) {
+			statusMap[segments[i+1]] = status
+		}
+	}
+	return statusMap
 }
