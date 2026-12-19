@@ -186,6 +186,13 @@
     showBranchDialog = true
   }
 
+  function openRenameBranchDialog(branchName) {
+    branchDialogMode = 'rename'
+    selectedBranchName = branchName
+    branchError = null
+    showBranchDialog = true
+  }
+
   function closeBranchDialog() {
     showBranchDialog = false
     branchError = null
@@ -421,6 +428,9 @@
                   </div>
                   {#if !branch.isHead}
                     <div class="branch-actions">
+                      <button class="btn-sm" on:click={() => openRenameBranchDialog(branch.name)} disabled={processingBranch === branch.name}>
+                        Rename
+                      </button>
                       <button class="btn-sm" on:click={() => handleCheckout(branch.name)} disabled={processingBranch === branch.name}>
                         Checkout
                       </button>
@@ -432,7 +442,12 @@
                       </button>
                     </div>
                   {:else}
-                    <span class="current-label">current</span>
+                    <div class="branch-actions">
+                      <button class="btn-sm" on:click={() => openRenameBranchDialog(branch.name)} disabled={processingBranch === branch.name}>
+                        Rename
+                      </button>
+                      <span class="current-label">current</span>
+                    </div>
                   {/if}
                 </div>
               {/each}
