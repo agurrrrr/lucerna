@@ -3,7 +3,6 @@ package git
 import (
 	"fmt"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -22,8 +21,9 @@ func (s *RepositoryService) GetStashes() ([]models.Stash, error) {
 		return nil, fmt.Errorf("failed to get worktree: %w", err)
 	}
 
-	// Use git CLI for stash operations (go-git doesn't support stash well)
-	cmd := exec.Command("git", "stash", "list", "--format=%gd|%s|%gs|%H|%ct")
+	// Use git CLI for stash operations (go-git doesn't support stash well).
+	// Fields are separated by 0x1f because stash messages can contain "|".
+	cmd := exec.Command("git", "stash", "list", "--format=%gd%x1f%gs%x1f%H%x1f%ct")
 	cmd.Dir = worktree.Filesystem.Root()
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -37,48 +37,62 @@ func (s *RepositoryService) GetStashes() ([]models.Stash, error) {
 	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
 	stashes := make([]models.Stash, 0, len(lines))
 
-	// Parse stash entries
-	// Format: stash@{0}|message|branch|hash|timestamp
-	stashRegex := regexp.MustCompile(`stash@\{(\d+)\}`)
-
 	for _, line := range lines {
 		if line == "" {
 			continue
 		}
 
-		parts := strings.SplitN(line, "|", 5)
-		if len(parts) < 5 {
+		parts := strings.SplitN(line, "\x1f", 4)
+		if len(parts) < 4 {
 			continue
 		}
 
-		// Extract stash index
-		matches := stashRegex.FindStringSubmatch(parts[0])
-		if len(matches) < 2 {
+		gd := parts[0]
+		if !strings.HasPrefix(gd, "stash@{") || !strings.HasSuffix(gd, "}") {
 			continue
 		}
-
-		index, err := strconv.Atoi(matches[1])
+		index, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(gd, "stash@{"), "}"))
 		if err != nil {
 			continue
 		}
 
-		// Parse timestamp
-		timestampInt, err := strconv.ParseInt(parts[4], 10, 64)
+		timestampInt, err := strconv.ParseInt(parts[3], 10, 64)
 		if err != nil {
 			continue
 		}
-		timestamp := time.Unix(timestampInt, 0)
+
+		branch, message := splitStashSubject(parts[1])
 
 		stashes = append(stashes, models.Stash{
 			Index:     index,
-			Message:   parts[1],
-			Branch:    parts[2],
-			Hash:      parts[3],
-			Timestamp: timestamp,
+			Message:   message,
+			Branch:    branch,
+			Hash:      parts[2],
+			Timestamp: time.Unix(timestampInt, 0),
 		})
 	}
 
 	return stashes, nil
+}
+
+// splitStashSubject splits the stash reflog subject ("On <branch>: <message>"
+// for stashes with a message, "WIP on <branch>: <sha> <subject>" for default
+// stashes) into the branch name and the message. Branch names cannot contain
+// ":", so the first ": " after the prefix is the split point.
+func splitStashSubject(subject string) (branch, message string) {
+	rest := subject
+	switch {
+	case strings.HasPrefix(rest, "WIP on "):
+		rest = rest[len("WIP on "):]
+	case strings.HasPrefix(rest, "On "):
+		rest = rest[len("On "):]
+	default:
+		return "", subject
+	}
+	if i := strings.Index(rest, ": "); i >= 0 {
+		return rest[:i], rest[i+2:]
+	}
+	return "", subject
 }
 
 // CreateStash creates a new stash with a message
