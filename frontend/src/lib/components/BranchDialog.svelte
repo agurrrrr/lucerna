@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher } from 'svelte'
-  import { CreateBranch } from '../../../wailsjs/go/main/App'
+  import { CreateBranch, RenameBranch } from '../../../wailsjs/go/main/App'
 
   const dispatch = createEventDispatcher()
 
@@ -20,12 +20,18 @@
       isProcessing = true
       error = null
 
-      await CreateBranch(branchName.trim())
+      const name = branchName.trim()
 
-      dispatch('success', { branchName: branchName.trim() })
+      if (mode === 'rename') {
+        await RenameBranch(currentName, name)
+      } else {
+        await CreateBranch(name)
+      }
+
+      dispatch('success', { branchName: name })
       close()
     } catch (err) {
-      error = err.message || 'Failed to create branch'
+      error = err.message || (mode === 'rename' ? 'Failed to rename branch' : 'Failed to create branch')
       console.error('Branch operation failed:', err)
     } finally {
       isProcessing = false
