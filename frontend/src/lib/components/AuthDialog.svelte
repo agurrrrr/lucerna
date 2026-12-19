@@ -1,6 +1,5 @@
 <script>
   import { createEventDispatcher } from 'svelte'
-  import { SaveCredentials } from '../../../wailsjs/go/main/App'
 
   const dispatch = createEventDispatcher()
 
@@ -9,35 +8,18 @@
 
   let username = ''
   let password = ''
-  let saveCredentials = true
-  let isSubmitting = false
-  let error = null
+  let saveCredentials = false
 
   $: canSubmit = username.trim().length > 0 && password.length > 0
 
-  async function handleSubmit() {
+  function handleSubmit() {
     if (!canSubmit) return
 
-    try {
-      isSubmitting = true
-      error = null
-
-      // Save credentials if requested
-      if (saveCredentials && remoteURL) {
-        await SaveCredentials(remoteURL, username, password)
-      }
-
-      dispatch('submit', {
-        username: username.trim(),
-        password,
-        saveCredentials
-      })
-    } catch (err) {
-      error = err.message || 'Failed to save credentials'
-      console.error('Auth error:', err)
-    } finally {
-      isSubmitting = false
-    }
+    dispatch('submit', {
+      username: username.trim(),
+      password,
+      saveCredentials
+    })
   }
 
   function close() {
@@ -74,7 +56,6 @@
         type="text"
         bind:value={username}
         placeholder="Username or email"
-        disabled={isSubmitting}
         on:keydown={handleKeydown}
         autofocus
       />
@@ -87,27 +68,16 @@
         type="password"
         bind:value={password}
         placeholder="Password or personal access token"
-        disabled={isSubmitting}
         on:keydown={handleKeydown}
       />
     </div>
 
     <div class="form-group checkbox-group">
       <label>
-        <input
-          type="checkbox"
-          bind:checked={saveCredentials}
-          disabled={isSubmitting}
-        />
+        <input type="checkbox" bind:checked={saveCredentials} />
         Save credentials for this repository
       </label>
     </div>
-
-    {#if error}
-      <div class="error-message">
-        {error}
-      </div>
-    {/if}
 
     <div class="help-text">
       For GitHub, GitLab, or Bitbucket, use a personal access token instead of your password.
@@ -115,19 +85,11 @@
   </div>
 
   <div class="dialog-footer">
-    <button class="btn-cancel" on:click={close} disabled={isSubmitting}>
+    <button class="btn-cancel" on:click={close}>
       Cancel
     </button>
-    <button
-      class="btn-submit"
-      on:click={handleSubmit}
-      disabled={!canSubmit || isSubmitting}
-    >
-      {#if isSubmitting}
-        Authenticating...
-      {:else}
-        Authenticate
-      {/if}
+    <button class="btn-submit" on:click={handleSubmit} disabled={!canSubmit}>
+      Authenticate
     </button>
   </div>
 </div>
@@ -239,15 +201,6 @@
     width: auto;
     cursor: pointer;
     accent-color: var(--accent);
-  }
-
-  .error-message {
-    padding: 8px 12px;
-    background: rgba(248, 81, 73, 0.1);
-    border-left: 2px solid var(--danger);
-    color: var(--danger);
-    font-size: 12px;
-    border-radius: 4px;
   }
 
   .help-text {
