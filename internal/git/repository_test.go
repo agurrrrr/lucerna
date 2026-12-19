@@ -93,3 +93,54 @@ func TestStatusNonASCIIPathUnquoted(t *testing.T) {
 		t.Fatalf("diff missing content, hunks = %+v", diff.Hunks)
 	}
 }
+
+func TestOpenRepositoryUnbornHead(t *testing.T) {
+	dir := t.TempDir()
+	runGit(t, dir, "init")
+
+	svc := NewRepositoryService()
+	repo, err := svc.OpenRepository(dir)
+	if err != nil {
+		t.Fatalf("OpenRepository on repo without commits: %v", err)
+	}
+	if repo.CurrentBranch != "" {
+		t.Errorf("CurrentBranch = %q, want empty for unborn HEAD", repo.CurrentBranch)
+	}
+
+	status, err := svc.GetStatus()
+	if err != nil {
+		t.Fatalf("GetStatus on repo without commits: %v", err)
+	}
+	if len(status.StagedFiles) != 0 || len(status.ModifiedFiles) != 0 || len(status.UntrackedFiles) != 0 {
+		t.Errorf("fresh repo status = %+v, want empty", status)
+	}
+}
+
+func TestOpenRepositoryFailureKeepsState(t *testing.T) {
+	dir := setupRepoWithKoreanFile(t)
+
+	svc := NewRepositoryService()
+	if _, err := svc.OpenRepository(dir); err != nil {
+		t.Fatalf("OpenRepository: %v", err)
+	}
+	before, err := svc.GetStatus()
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+
+	notARepo := t.TempDir()
+	if _, err := svc.OpenRepository(notARepo); err == nil {
+		t.Fatal("OpenRepository on non-repo directory: expected error, got nil")
+	}
+
+	after, err := svc.GetStatus()
+	if err != nil {
+		t.Fatalf("GetStatus after failed open: %v", err)
+	}
+	if after.Branch != before.Branch {
+		t.Errorf("branch changed after failed open: %q -> %q", before.Branch, after.Branch)
+	}
+	if len(after.UntrackedFiles) != len(before.UntrackedFiles) {
+		t.Errorf("untracked files changed after failed open: %v -> %v", before.UntrackedFiles, after.UntrackedFiles)
+	}
+}

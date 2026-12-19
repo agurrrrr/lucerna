@@ -1,6 +1,7 @@
 package git
 
 import (
+	"errors"
 	"fmt"
 	"lucerna/internal/models"
 	"os"
@@ -61,28 +62,36 @@ func (s *RepositoryService) OpenRepository(path string) (*models.Repository, err
 		return nil, fmt.Errorf("failed to open repository: %w", err)
 	}
 
+	branchName, err := currentBranchName(repo)
+	if err != nil {
+		return nil, err
+	}
+
+	// Commit state is only updated once every step above has succeeded,
+	// so a failed open never leaves the service pointing at the new path.
 	s.repo = repo
 	s.path = path
 
-	// Get repository info
-	head, err := repo.Head()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get HEAD: %w", err)
-	}
-
-	// Get repository name from path
-	name := filepath.Base(path)
-
-	// Get current branch name
-	branchName := head.Name().Short()
-
 	return &models.Repository{
 		Path:          path,
-		Name:          name,
+		Name:          filepath.Base(path),
 		CurrentBranch: branchName,
 		LastOpened:    time.Now(),
 		IsBare:        false,
 	}, nil
+}
+
+// currentBranchName returns the short name of HEAD's branch. A repository
+// without commits has an unborn HEAD, which is reported as an empty branch.
+func currentBranchName(repo *git.Repository) (string, error) {
+	head, err := repo.Head()
+	if err != nil {
+		if errors.Is(err, plumbing.ErrReferenceNotFound) {
+			return "", nil
+		}
+		return "", fmt.Errorf("failed to get HEAD: %w", err)
+	}
+	return head.Name().Short(), nil
 }
 
 // GetStatus returns the current status of the repository using native git command
@@ -167,12 +176,11 @@ func (s *RepositoryService) GetBranches() ([]models.Branch, error) {
 
 	branches := []models.Branch{}
 
-	// Get current branch
-	head, err := s.repo.Head()
+	// A repository without commits has an unborn HEAD and no branches yet.
+	currentBranch, err := currentBranchName(s.repo)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get HEAD: %w", err)
+		return nil, err
 	}
-	currentBranch := head.Name().Short()
 
 	// Get all branches
 	branchIter, err := s.repo.Branches()
