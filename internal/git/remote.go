@@ -310,7 +310,6 @@ func (s *RepositoryService) PushWithAuth(remoteName, branchName string, force bo
 		return fmt.Errorf("failed to push to '%s/%s': %s", remoteName, branchName, outputStr)
 	}
 
-	// Update remote tracking ref after successful push
 	s.updateRemoteTrackingRef(remoteName, branchName)
 
 	// Refresh the go-git repository to pick up any changes
@@ -319,20 +318,17 @@ func (s *RepositoryService) PushWithAuth(remoteName, branchName string, force bo
 	return nil
 }
 
-// updateRemoteTrackingRef updates the remote tracking ref after a successful push
 func (s *RepositoryService) updateRemoteTrackingRef(remoteName, branchName string) {
-	// Get the current HEAD hash
-	headCmd := exec.Command("git", "rev-parse", "HEAD")
-	headCmd.Dir = s.path
-	headOutput, err := headCmd.Output()
+	revParseCmd := exec.Command("git", "rev-parse", "refs/heads/"+branchName)
+	revParseCmd.Dir = s.path
+	branchOutput, err := revParseCmd.Output()
 	if err != nil {
 		return
 	}
-	headHash := strings.TrimSpace(string(headOutput))
+	branchHash := strings.TrimSpace(string(branchOutput))
 
-	// Update the remote tracking ref to point to the pushed commit
 	refName := fmt.Sprintf("refs/remotes/%s/%s", remoteName, branchName)
-	cmd := exec.Command("git", "update-ref", refName, headHash)
+	cmd := exec.Command("git", "update-ref", refName, branchHash)
 	cmd.Dir = s.path
 	cmd.Run() // Ignore errors
 }
