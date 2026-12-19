@@ -68,6 +68,12 @@ func (s *RepositoryService) CreateTag(tagName, message, commitHash string) error
 		return fmt.Errorf("tag name cannot be empty")
 	}
 
+	if _, err := s.repo.Reference(plumbing.NewTagReferenceName(tagName), true); err == nil {
+		return fmt.Errorf("tag already exists: %s", tagName)
+	} else if err != plumbing.ErrReferenceNotFound {
+		return fmt.Errorf("failed to check tag: %w", err)
+	}
+
 	// Get the commit to tag
 	var hash plumbing.Hash
 	if commitHash == "" {
