@@ -18,7 +18,17 @@ module.exports = {
   overrides: [
     {
       files: ['*.svelte'],
-      parser: 'svelte-eslint-parser'
+      extends: ['plugin:svelte/base'],
+      parser: 'svelte-eslint-parser',
+      parserOptions: {
+        ecmaVersion: 'latest',
+        sourceType: 'module'
+      },
+      rules: {
+        // svelte-eslint-parser는 script의 root를 Program이 아니라 SvelteScriptElement로
+        // 만들어 코어 no-inner-declarations가 오탐한다. parent를 투영하는 확장 규칙이 대체한다.
+        'svelte/no-inner-declarations': 'error'
+      }
     }
   ],
   rules: {
