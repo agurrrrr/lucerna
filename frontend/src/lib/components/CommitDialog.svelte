@@ -1,7 +1,7 @@
 <script>
   import { createEventDispatcher, onMount } from 'svelte'
   import { repositoryStatus } from '../stores/repository.js'
-  import { CreateCommit, StageFile } from '../../../wailsjs/go/main/App'
+  import { CreateCommit, StageFile, UnstageFile } from '../../../wailsjs/go/main/App'
 
   const dispatch = createEventDispatcher()
 
@@ -28,9 +28,15 @@
       isCommitting = true
       error = null
 
-      // 체크된 파일이 있으면 먼저 stage
+      // CreateCommit은 인덱스 전체를 커밋하므로 체크하지 않은 staged 파일을 먼저 unstage한다.
       if (filesToStage.length > 0) {
         isStaging = true
+        const targets = new Set(filesToStage.map(f => f.path))
+        for (const file of stagedFiles) {
+          if (!targets.has(file)) {
+            await UnstageFile(file)
+          }
+        }
         for (const file of filesToStage) {
           if (file.status !== 'staged') {
             await StageFile(file.path)
