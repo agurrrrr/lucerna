@@ -123,6 +123,14 @@
     await performMerge(branchName, targetBranch, sourceLabel)
   }
 
+  function openConflictEditor(sourceBranch, targetBranch, conflictFiles) {
+    mergeActions.setMergeInProgress(true)
+    mergeActions.setMergeSourceBranch(sourceBranch)
+    mergeActions.setMergeTargetBranch(targetBranch || $currentBranch?.name || 'HEAD')
+    mergeActions.setConflictFiles(conflictFiles.map(f => ({ ...f, resolved: false })))
+    showMergeConflictEditor = true
+  }
+
   // Perform merge operation
   async function performMerge(sourceBranch, targetBranch, sourceLabel) {
     const displayLabel = sourceLabel || `'${sourceBranch}'`
@@ -136,17 +144,17 @@
         await loadAheadBehind()
         commitActions.triggerRefresh()
       } else if (result.hasConflicts) {
-        // Conflicts detected - open merge conflict editor
-        mergeActions.setMergeInProgress(true)
-        mergeActions.setMergeSourceBranch(sourceBranch)
-        mergeActions.setMergeTargetBranch(targetBranch || $currentBranch?.name || 'HEAD')
-        mergeActions.setConflictFiles(result.conflictFiles.map(f => ({ ...f, resolved: false })))
-        showMergeConflictEditor = true
+        openConflictEditor(sourceBranch, targetBranch, result.conflictFiles)
       }
     } catch (err) {
       alert(`머지 실패: ${err.message || err}`)
       console.error('Merge failed:', err)
     }
+  }
+
+  function handleMergeConflicts(event) {
+    closeMergeDialog()
+    openConflictEditor(event.detail.sourceBranch, null, event.detail.conflictFiles)
   }
 
   // Handle merge conflict editor events
@@ -174,6 +182,13 @@
   function openCreateBranchDialog() {
     branchDialogMode = 'create'
     selectedBranchName = ''
+    branchError = null
+    showBranchDialog = true
+  }
+
+  function openRenameBranchDialog(branchName) {
+    branchDialogMode = 'rename'
+    selectedBranchName = branchName
     branchError = null
     showBranchDialog = true
   }
@@ -413,6 +428,9 @@
                   </div>
                   {#if !branch.isHead}
                     <div class="branch-actions">
+                      <button class="btn-sm" on:click={() => openRenameBranchDialog(branch.name)} disabled={processingBranch === branch.name}>
+                        Rename
+                      </button>
                       <button class="btn-sm" on:click={() => handleCheckout(branch.name)} disabled={processingBranch === branch.name}>
                         Checkout
                       </button>
@@ -424,7 +442,12 @@
                       </button>
                     </div>
                   {:else}
-                    <span class="current-label">current</span>
+                    <div class="branch-actions">
+                      <button class="btn-sm" on:click={() => openRenameBranchDialog(branch.name)} disabled={processingBranch === branch.name}>
+                        Rename
+                      </button>
+                      <span class="current-label">current</span>
+                    </div>
                   {/if}
                 </div>
               {/each}
@@ -456,6 +479,7 @@
         <MergeDialog
           sourceBranch={mergeBranchName}
           on:success={handleBranchMerged}
+          on:conflicts={handleMergeConflicts}
           on:cancel={closeMergeDialog}
         />
       </div>

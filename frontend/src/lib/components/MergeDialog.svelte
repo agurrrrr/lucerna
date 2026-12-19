@@ -1,7 +1,7 @@
 <script>
   import { createEventDispatcher } from 'svelte'
   import { currentBranch } from '../stores/repository.js'
-  import { MergeBranch } from '../../../wailsjs/go/main/App'
+  import { MergeBranchWithResult } from '../../../wailsjs/go/main/App'
 
   const dispatch = createEventDispatcher()
 
@@ -19,10 +19,17 @@
       isMerging = true
       error = null
 
-      await MergeBranch(sourceBranch)
+      const resultJSON = await MergeBranchWithResult(sourceBranch)
+      const result = JSON.parse(resultJSON)
 
-      dispatch('success', { sourceBranch })
-      close()
+      if (result.success) {
+        dispatch('success', { sourceBranch })
+        close()
+      } else if (result.hasConflicts) {
+        dispatch('conflicts', { sourceBranch, conflictFiles: result.conflictFiles || [] })
+      } else {
+        error = result.message || 'Failed to merge branch'
+      }
     } catch (err) {
       error = err.message || 'Failed to merge branch'
       console.error('Merge failed:', err)

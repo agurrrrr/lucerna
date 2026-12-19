@@ -335,11 +335,6 @@ func (a *App) CheckoutCommit(commitHash string) error {
 	return a.gitSvc.CheckoutCommit(commitHash)
 }
 
-// MergeBranch merges a branch into the current branch
-func (a *App) MergeBranch(branchName string) error {
-	return a.gitSvc.MergeBranch(branchName)
-}
-
 // CreateBranchFromCommit creates a new branch from a specific commit
 func (a *App) CreateBranchFromCommit(branchName, commitHash string) error {
 	return a.gitSvc.CreateBranchFromCommit(branchName, commitHash)
